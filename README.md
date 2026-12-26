@@ -1,31 +1,73 @@
-# WaveHarness register demo
+# WaveHarness Lab
 
-Use this five-cycle exercise to practice finding the first wrong bit in a waveform. Try the [interactive demo](https://waveharness.pages.dev/) or inspect `buggy.v` and predict what happens on cycle 4 before opening `fixed.v`.
+[Explore the waveform](https://waveharness.pages.dev/#demo) · [Inspect the circuit](buggy.v) · [Read the testbench](tb.v)
 
-## Run the checks
+A one-bit register should keep its value when writes are disabled. In this exercise, the register silently overwrites that bit. Follow the signal history to the first wrong clock cycle, repair the Verilog, and check that the next valid write still works.
 
-Use Python 3.8 or later with either Icarus Verilog (`iverilog` and `vvp`) or Verilator 5 with Make and a C++20 compiler. Run this command from the demo directory.
+## Run the lab
+
+You need Python 3.8 or later and one simulator. Choose **Icarus Verilog** (`iverilog` and `vvp`) or **Verilator 5** with Make and a C++20 compiler. The Python checker uses only the standard library.
 
 ```sh
+git clone https://github.com/satish9177/WaveHarness-Lab.git
+cd WaveHarness-Lab
 python3 check.py --require-rtl
 ```
 
-The command succeeds when the testbench catches the expected errors in `buggy.v` and accepts `fixed.v`. It compiles each file separately because both define `bit_register`. If both simulators are available, Icarus runs by default. Use `python3 check.py --simulator verilator` to choose Verilator.
+The checker compiles the two implementations separately. A successful run reports `buggy.v failed as expected` and then `fixed.v passed`. The first message confirms the testbench can catch the defect.
 
-With Python alone, run `python3 check.py` to check the model and trace. It reports a skip if Verilog simulation is unavailable. The Python model alone cannot verify changes to the Verilog files.
+If both simulators are installed, the checker prefers Icarus. Use `python3 check.py --simulator verilator` to select Verilator. With Python alone, `python3 check.py` checks the reference rule and trace and reports that it skipped simulation.
 
-## Read the trace
+## Find the first wrong bit
 
-On each rising clock edge, a high reset clears the stored bit `q`. Otherwise a high enable writes `d`, and a low enable holds the previous bit. Each line in `trace.mem` contains the four bits shown after the cycle number.
+At each rising clock edge, `reset` clears the register. Otherwise, `enable` determines whether the register writes the input `d` or holds its previous output `q`.
 
-| Cycle | Reset | Enable | Data | Expected q |
-| --- | --- | --- | --- | --- |
-| 1 | 1 | 1 | 1 | 0 |
-| 2 | 0 | 1 | 1 | 1 |
-| 3 | 0 | 0 | 1 | 1 |
-| 4 | 0 | 0 | 0 | 1 |
-| 5 | 0 | 1 | 0 | 0 |
+| Cycle | Reset | Enable | Input d | Expected q | Buggy q | What happens |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 1 | 1 | 1 | 0 | 0 | Reset wins over a write |
+| 2 | 0 | 1 | 1 | 1 | 1 | Store one |
+| 3 | 0 | 0 | 1 | 1 | 1 | The input still matches the stored bit |
+| **4** | **0** | **0** | **0** | **1** | **0** | **The input changes during a hold** |
+| 5 | 0 | 1 | 0 | 0 | 0 | Write zero deliberately |
 
-Cycle 3 hides the missing enable because the input already matches the stored bit. On cycle 4, the buggy register copies zero while writes are disabled. Cycle 5 checks that the register can still write zero after holding one.
+**Why cycle 4?** The bug is already present on cycle 3. It stays hidden because writing the input and holding the old value both produce one. Cycle 4 separates those behaviors. Cycle 5 checks that an enabled write can still change the stored bit.
 
-The testbench also asserts reset between rising edges to check its timing. It then writes a known starting bit before testing each of the 16 combinations of reset, enable, data and previous bit. The missing enable causes errors in rows `0001` and `0010`, where a disabled write would change the stored bit.
+The [browser explorer](https://waveharness.pages.dev/#demo) illustrates the same bug with a separate 12-cycle JavaScript trace. Its first mismatch also occurs on cycle 4, with the opposite bit values. The table above follows the five-cycle [local trace](trace.mem).
+
+## Try your own repair
+
+Copy [`buggy.v`](buggy.v) to `candidate.v` and add the missing condition. Keep the `bit_register` module name and ports unchanged. The browser uses different port names, so start from the local file. Leave `buggy.v` intact for the checker.
+
+With Icarus installed, test your copy from the repository root.
+
+```sh
+iverilog -g2012 -s tb -o candidate.sim tb.v candidate.v
+vvp candidate.sim
+```
+
+A passing implementation prints `trace errors 0, table errors 0`.
+
+<details>
+<summary>Show the repair</summary>
+
+Gate the write with `enable`. When neither reset nor enable is asserted, the register keeps its value until the next rising edge.
+
+```diff
+ if (reset)
+     q <= 1'b0;
+-else
++else if (enable)
+     q <= d;
+```
+
+See the complete [repaired module](fixed.v).
+
+</details>
+
+## What the testbench checks
+
+- **Trace replay** reads [`trace.mem`](trace.mem) in the order `reset, enable, d, expected q` and checks the output after each rising edge.
+- **Synchronous reset** asserts reset between edges and verifies that the output changes only at the next rising edge.
+- **Transition coverage** checks all 16 binary combinations of `reset, enable, d, previous q`. The failing rows `0001` and `0010` exercise both directions of an unwanted write.
+
+[`check.py`](check.py) runs these checks with [`tb.v`](tb.v). These checks cover the one-bit register and its binary input states.
